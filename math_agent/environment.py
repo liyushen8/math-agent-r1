@@ -3,6 +3,8 @@
 import math
 import operator
 
+from .orders import order_oracle
+
 OPERATIONS = {
     "add": operator.add,
     "sub": operator.sub,
@@ -38,6 +40,8 @@ def run_tool(request):
 
 def mock_model(problem, messages):
     """Execute the generated oracle plan for tests and demo mode."""
+    if problem.get("family") == "orders":
+        return order_oracle(problem, messages)
     plan = problem.get("plan")
     if plan is None:
         a, b, multiplier = (problem[k] for k in ("a", "b", "multiplier"))

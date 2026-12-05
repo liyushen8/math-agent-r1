@@ -2,7 +2,7 @@
 
 from .data import FAMILIES, make_cases, make_problem
 from .environment import mock_model
-from .evaluation import evaluate
+from .evaluation import compare_order_paths, evaluate
 from .prompting import build_prompt, parse_action
 from .rewards import group_advantages, trajectory_reward
 from .rollout import solve
@@ -46,4 +46,28 @@ def self_test():
         heldout = {p["question"] for p, _ in make_cases(500, 123, task=family, split="eval")}
         assert len(train) == len(heldout) == 500 and train.isdisjoint(heldout)
     assert cases == make_cases(10, seed=42, split="eval")
+    orders = make_cases(8, seed=42, split="eval", task="orders")
+    order_report = evaluate(mock_model, orders)
+    assert order_report["summary"]["accuracy"] == 1
+    assert order_report["summary"]["order_evidence_rate"] == 1
+    order, expected = orders[0]
+    _, guessed = solve(lambda *_: {"answer": expected}, order, expected)
+    assert guessed[-1]["info"]["answer_correct"] and not guessed[-1]["reward"]
+    _, truncated = solve(mock_model, order, expected, max_turns=3)
+    assert truncated[-1]["info"]["truncated"] and truncated[-1]["info"]["grounded"]
+    train_orders = make_cases(40, seed=42, task="orders")
+    assert {p["order_id"] for p, _ in train_orders}.isdisjoint(
+        {p["order_id"] for p, _ in orders}
+    )
+    comparison = compare_order_paths(mock_model, orders)
+    assert comparison["model_calls_saved"] == len(orders) * 2
+    assert comparison["accuracy_delta_pp"] == 0
+    assert comparison["automatic"]["summary"]["auto_completed"] == len(orders)
+    _, incomplete = solve(mock_model, order, expected, max_turns=2, auto_allocate=True)
+    assert incomplete[-1]["info"]["truncated"] and not incomplete[-1]["reward"]
+    _, ungrounded = solve(lambda *_: {"answer": expected}, order, expected, auto_allocate=True)
+    assert not ungrounded[-1]["reward"]
+    answer, independent = solve(mock_model, order, {"shippable": 999, "shortage": 999},
+                                auto_allocate=True)
+    assert answer == expected and not independent[-1]["reward"]
     print("自测通过")

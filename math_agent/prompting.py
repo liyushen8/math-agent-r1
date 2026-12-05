@@ -3,12 +3,16 @@
 import json
 import math
 
+from .orders import order_prompt
+
 
 def build_prompt(problem, messages):
+    feedback = json.dumps(messages, ensure_ascii=False)
+    if problem.get("family") == "orders":
+        return order_prompt(problem, feedback)
     question = problem.get("question")
     if question is None:
         question = f"({problem['a']} + {problem['b']}) × {problem['multiplier']}"
-    feedback = json.dumps(messages, ensure_ascii=False)
     return (
         f"求这个式子的整数值：{question}。自行选择计算顺序，需要时使用计算器。\n"
         "每轮只输出一个 JSON 对象。调用示例："

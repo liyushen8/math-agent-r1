@@ -9,6 +9,9 @@ def trajectory_reward(trace, problem, expected):
     found_result = any(step["info"].get("reply", {}).get("result") == expected for step in trace)
     # Wrong answers cannot receive the 1.0 outcome reward. Any valid plan can score.
     score = 1.0 if correct else -0.2 + 0.1 * found_result
+    if problem.get("family") == "orders":
+        evidence = sum(step["info"].get("new_evidence", False) for step in trace)
+        score = 1.0 if correct else -0.2 + 0.1 * evidence
     score -= min(0.5, 0.05 * events.count("invalid") + 0.01 * events.count("tool"))
     return score, correct
 

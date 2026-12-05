@@ -4,6 +4,8 @@ import math
 import random
 from itertools import combinations
 
+from .orders import make_order_cases
+
 FAMILIES = ("classic", "precedence", "nested", "division", "gcd")
 
 
@@ -35,8 +37,10 @@ def make_problem(family, a, b, c, d):
 
 
 def make_cases(size, seed, *, split="train", task="mixed"):
-    if split not in {"train", "eval"} or task not in (*FAMILIES, "mixed"):
+    if split not in {"train", "eval"} or task not in (*FAMILIES, "mixed", "orders"):
         raise ValueError("未知题集或题型")
+    if task == "orders":
+        return make_order_cases(size, seed, split)
     # 切分用原始加数对，交换加数后仍属于同一侧。
     pairs = [
         (a, b) for a, b in combinations(range(1, 100), 2)

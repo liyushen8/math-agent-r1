@@ -17,17 +17,21 @@ def ollama_model(problem, messages):
     return parse_action(response.stdout)
 
 
+def action_prompt(tokenizer, problem, messages):
+    return tokenizer.apply_chat_template(
+        [{"role": "user", "content": build_prompt(problem, messages)}],
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+
+
 def make_qwen_model(model, tokenizer, samples=None, *, max_new_tokens=64):
     import torch
 
     sampling = samples is not None
 
     def qwen_model(problem, messages):
-        prompt = tokenizer.apply_chat_template(
-            [{"role": "user", "content": build_prompt(problem, messages)}],
-            tokenize=False,
-            add_generation_prompt=True,
-        )
+        prompt = action_prompt(tokenizer, problem, messages)
         inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
         inputs = inputs.to(model.device)
         prompt_len = inputs["input_ids"].shape[1]

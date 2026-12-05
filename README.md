@@ -1,8 +1,10 @@
 # Math Agent R1
 
-受 [Agent-R1](https://github.com/AgentR1/Agent-R1) 启发的单机数学智能体后训练项目。模型看到题目和工具接口，自行决定计算顺序、是否调用工具，以及何时提交答案。
+受 [Agent-R1](https://github.com/AgentR1/Agent-R1) 启发的单机工具调用智能体后训练项目。支持多步数学和模拟订单库存任务，可以用规则轨迹做 SFT 冷启动，再用 REINFORCE 或 GRPO 做强化学习。
 
-| 题型 | 示例 |
+订单场景的本地对照使用同一份 Qwen2.5-0.5B SFT 检查点和 12 道保留题。开启自动结算后，完成订单数从 11 提升到 12，模型调用从 60 降到 36。[查看实验细节](#订单自动结算)
+
+| 数学题型 | 示例 |
 | --- | --- |
 | `classic` | `(7 + 3) × 4` |
 | `precedence` | `7 + 3 × 4` |
@@ -19,6 +21,7 @@
 ```bash
 python3 -m math_agent test
 python3 -m math_agent demo --task nested --eval-size 2 --trace --report demo.json
+python3 -m math_agent demo --task orders --eval-size 3 --compare-auto-allocate
 ```
 
 演示使用规则策略，`--trace` 会在 JSON 报告中保存每步动作和工具反馈。使用不同报告文件名可保留多次实验结果。
@@ -58,3 +61,45 @@ python3 -m math_agent eval --baseline "$BASE_MODEL" --model checkpoints/grpo \
 | `evaluation.py`、`cli.py` | 分题型指标、基线对比及 JSON 报告 |
 
 GitHub Actions 会在推送和拉取请求时运行标准库自测。
+
+## 订单与库存实验
+
+`--task orders` 使用本地模拟数据。模型先查订单，再查两仓库存，可以调用 `allocate` 试算。最终完成率要求订单和两仓查询齐全，且可发数量、缺货数量都正确。评估报告单列查询完整率，训练与评估使用不同的订单 ID 和数量组合。
+
+```bash
+python3 -m math_agent demo --task orders --eval-size 3 --trace
+```
+
+下面是基础模型、SFT 和 SFT 加 GRPO 的对照流程。先按上文设置 `BASE_MODEL`。SFT 从规则策略生成训练轨迹，只对助手动作计算损失，和 GRPO 一样仅更新最后一层的 `q_proj`。
+
+```bash
+python3 -m math_agent sft --task orders --model "$BASE_MODEL" --steps 40 \
+  --epochs 2 --lr 0.001 --output checkpoints/orders-sft --report orders-sft.json
+python3 -m math_agent train --task orders --model checkpoints/orders-sft --algorithm grpo \
+  --seed 43 --steps 10 --group-size 4 --lr 0.00005 --output checkpoints/orders-rl --report orders-train.json
+python3 -m math_agent eval --task orders --model checkpoints/orders-sft --baseline "$BASE_MODEL" \
+  --eval-size 30 --trace --report orders-sft-eval.json
+python3 -m math_agent eval --task orders --model checkpoints/orders-rl \
+  --eval-size 30 --trace --report orders-rl-eval.json
+```
+
+两条评估命令使用相同的种子和题数。GRPO 报告分别记录采样、参考策略和优化更新耗时，以及生成吞吐和 CUDA 峰值分配显存。旧策略概率在第一次更新的前向中缓存，后续优化轮次复用，省去独立的一遍旧策略前向。参考策略的 KL 计算仍保留。实际节省的总耗时需要用同配置的实验测量。
+
+### 小规模实测
+
+本地 Qwen2.5-0.5B-Instruct 使用 40 条订单演示做两轮 SFT，之后以 2 组、每组 3 条轨迹运行 GRPO。其中 1 组有效，完成 2 次优化器更新。同一批 5 道保留题上，基础模型完成 0 道，仅 SFT 和 SFT 加 GRPO 均完成 5 道。这个样本用于验证流程，规模不足以估计更广的泛化能力或 GRPO 的增益。
+
+该次 GRPO 的采样、参考策略与更新分别耗时 15.98、0.44、1.10 秒。阶段耗时受硬件、模型与生成长度影响。
+
+### 订单自动结算
+
+启用 `--auto-allocate` 后，模型仍负责正确查询订单和两个仓库。查询齐全时，环境使用工具返回的真实模拟记录计算可发和缺货数量，直接结束本轮。缺少查询时，模型猜中数值也无法通过。报告会标记答案来自模型还是结算规则。
+
+下面的对照使用同一个检查点、同一批订单，并交替运行两种方式。报告给出总模型调用次数、完成率和评估耗时，计时不含模型加载。
+
+```bash
+python3 -m math_agent eval --task orders --model checkpoints/orders-sft \
+  --eval-size 12 --seed 104 --compare-auto-allocate --trace --report orders-auto-eval.json
+```
+
+本地使用同一个 Qwen2.5-0.5B SFT 检查点，在 12 道保留订单上对比。逐轮结算完成 11 道，自动结算完成 12 道。模型调用从 60 次降到 36 次，评估耗时从 30.39 秒降到 18.72 秒。两种方式的前三步查询动作一致。这是单次本地推理实验，耗时会随硬件和运行负载变化。

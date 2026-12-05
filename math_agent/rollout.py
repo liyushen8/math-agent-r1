@@ -1,10 +1,16 @@
 """Collect step-level interaction traces."""
 
 from .environment import MathEnv
+from .orders import OrderEnv
 
 
-def solve(model, problem, expected, max_turns=5):
-    env = MathEnv(expected)
+def solve(model, problem, expected, max_turns=5, *, auto_allocate=False):
+    if problem.get("family") == "orders":
+        env = OrderEnv(problem, expected, auto_allocate=auto_allocate)
+    else:
+        if auto_allocate:
+            raise ValueError("自动结算只支持 orders")
+        env = MathEnv(expected)
     obs = []
     trace = []
     for turn in range(max_turns):
