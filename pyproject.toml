@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "math-agent-r1"
+version = "0.1.0"
+description = "An Agent-R1-inspired multi-turn math post-training project"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+train = ["torch>=2.2", "transformers>=4.57,<5"]
+
+[project.scripts]
+math-agent = "math_agent.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["math_agent*"]
