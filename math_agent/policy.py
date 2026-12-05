@@ -19,17 +19,8 @@ def ollama_model(problem, messages):
 
 def make_qwen_model(model, tokenizer, samples=None, *, max_new_tokens=64):
     import torch
-    from transformers import GenerationConfig
 
-    config = GenerationConfig(
-        do_sample=samples is not None,
-        max_new_tokens=max_new_tokens,
-        temperature=1.0,
-        top_k=0 if samples is not None else None,
-        top_p=1.0,
-        eos_token_id=model.generation_config.eos_token_id,
-        pad_token_id=tokenizer.pad_token_id,
-    )
+    sampling = samples is not None
 
     def qwen_model(problem, messages):
         prompt = tokenizer.apply_chat_template(
@@ -42,7 +33,14 @@ def make_qwen_model(model, tokenizer, samples=None, *, max_new_tokens=64):
         prompt_len = inputs["input_ids"].shape[1]
         with torch.no_grad():
             sequence = model.generate(
-                **inputs, generation_config=config, use_model_defaults=False
+                **inputs,
+                do_sample=sampling,
+                max_new_tokens=max_new_tokens,
+                temperature=1.0,
+                top_k=0 if sampling else None,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                pad_token_id=tokenizer.pad_token_id,
             )
         if samples is not None:
             samples.append((sequence, prompt_len))

@@ -1,25 +1,56 @@
-"""Generate deterministic, disjoint splits of arithmetic problems."""
+"""Seeded arithmetic tasks with disjoint operand pools."""
 
+import math
 import random
 from itertools import combinations
 
+FAMILIES = ("classic", "precedence", "nested", "division", "gcd")
 
-def make_cases(size, seed, *, split="train"):
-    if split not in {"train", "eval"}:
-        raise ValueError("split 必须是 train 或 eval")
-    # 固定切分题库。seed 只影响从对应集合里抽出的题目，不改变集合。
-    pool = [
-        (a, b, multiplier)
-        for a, b in combinations(range(1, 100), 2)
-        for multiplier in range(2, 10)
-        if ((17 * a + 31 * b + multiplier) % 5 == 0) == (split == "eval")
+
+def make_problem(family, a, b, c, d):
+    if family == "classic":
+        question = f"({a} + {b}) × {c}"
+        plan = (("add", a, b), ("mul", a + b, c))
+        answer = (a + b) * c
+    elif family == "precedence":
+        question = f"{a} + {b} × {c}"
+        plan = (("mul", b, c), ("add", a, b * c))
+        answer = a + b * c
+    elif family == "nested":
+        question = f"({a} + {b}) × ({c} - {d})"
+        plan = (("add", a, b), ("sub", c, d), ("mul", a + b, c - d))
+        answer = (a + b) * (c - d)
+    elif family == "division":
+        question = f"(({a} + {b}) × {c * d}) ÷ {c}"
+        plan = (("add", a, b), ("mul", a + b, c * d), ("div", (a + b) * c * d, c))
+        answer = (a + b) * d
+    elif family == "gcd":
+        question = f"gcd({a}, {b}) + {d}"
+        common = math.gcd(a, b)
+        plan = (("gcd", a, b), ("add", common, d))
+        answer = common + d
+    else:
+        raise ValueError(f"未知题型：{family}")
+    return {"question": question, "family": family, "plan": plan}, answer
+
+
+def make_cases(size, seed, *, split="train", task="mixed"):
+    if split not in {"train", "eval"} or task not in (*FAMILIES, "mixed"):
+        raise ValueError("未知题集或题型")
+    # 切分用原始加数对，交换加数后仍属于同一侧。
+    pairs = [
+        (a, b) for a, b in combinations(range(1, 100), 2)
+        if ((17 * a + 31 * b) % 5 == 0) == (split == "eval")
     ]
-    if not 1 <= size <= len(pool):
-        raise ValueError(f"{split} 题数应在 1 到 {len(pool)} 之间")
+    if not 1 <= size <= len(pairs):
+        raise ValueError(f"{split} 题数应在 1 到 {len(pairs)} 之间")
     rng = random.Random(seed)
+    families = FAMILIES if task == "mixed" else (task,)
     cases = []
-    for a, b, multiplier in rng.sample(pool, size):
+    for index, (a, b) in enumerate(rng.sample(pairs, size)):
         if rng.randrange(2):
             a, b = b, a
-        cases.append(({"a": a, "b": b, "multiplier": multiplier}, (a + b) * multiplier))
+        c, d = rng.randint(2, 9), rng.randint(1, 9)
+        family = families[index % len(families)]
+        cases.append(make_problem(family, a, b, c, d))
     return cases

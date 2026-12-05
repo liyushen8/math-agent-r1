@@ -1,10 +1,12 @@
-"""Command line entry point for smoke tests, training, and evaluation."""
+"""Train or evaluate a multi-turn math agent."""
 
 import argparse
+import json
 import math
 from pathlib import Path
 
-from .data import make_cases
+from .data import FAMILIES, make_cases
+from .environment import mock_model
 from .evaluation import evaluate
 from .policy import make_qwen_model
 from .self_test import self_test
@@ -21,32 +23,22 @@ def load_model(path, device):
     return model.to(device).eval(), tokenizer
 
 
-def evaluate_model(path, device, cases, max_new_tokens):
+def evaluate_model(path, device, cases, args):
     model, tokenizer = load_model(path, device)
-    policy = make_qwen_model(model, tokenizer, max_new_tokens=max_new_tokens)
+    policy = make_qwen_model(model, tokenizer, max_new_tokens=args.max_new_tokens)
     print(f"模型 {path}", flush=True)
-    return evaluate(policy, cases)
+    return evaluate(policy, cases, max_turns=args.max_turns, include_traces=args.trace)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("test", "train", "eval"), nargs="?", default="test")
-    parser.add_argument("--model", type=Path, help="本地 Hugging Face 模型目录")
-    parser.add_argument("--baseline", type=Path, help="eval 时使用同一批题评估基线模型")
-    parser.add_argument("--output", type=Path, default=Path("checkpoints/math-agent"))
-    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    parser.add_argument("--steps", type=int, default=10, help="训练题目数")
-    parser.add_argument("--group-size", type=int, default=4, help="每题的完整轨迹数")
-    parser.add_argument("--eval-size", type=int, default=8)
-    parser.add_argument("--max-new-tokens", type=int, default=64)
-    parser.add_argument("--lr", type=float, default=1e-5)
-    parser.add_argument("--seed", type=int, default=42)
-    args = parser.parse_args()
-    if args.mode == "test":
-        self_test()
-        return
-    if args.max_new_tokens < 1 or args.seed < 0:
-        parser.error("生成长度必须为正，seed 必须为非负整数")
+def save_report(path, report):
+    if path is not None:
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump(report, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write("\n")
+        print(f"报告保存在 {path}")
+
+
+def run_model_mode(args, parser, cases):
     if args.model is None or not args.model.is_dir():
         parser.error("--model 必须指向本地模型目录")
     if args.baseline is not None and (args.mode != "eval" or not args.baseline.is_dir()):
@@ -54,15 +46,13 @@ def main():
     if args.mode == "train":
         if args.group_size < 2 or not math.isfinite(args.lr) or args.lr <= 0:
             parser.error("group-size 至少为 2，lr 必须是有限正数")
+        if args.epochs < 1 or not 0 < args.clip_eps < 1 or not 0 <= args.kl_beta < math.inf:
+            parser.error("epochs 至少为 1，clip-eps 介于 0 和 1，kl-beta 须为有限非负数")
         if args.output.exists():
             parser.error(f"输出路径已存在：{args.output}")
 
-    split = args.mode
-    try:
-        cases = make_cases(args.steps if split == "train" else args.eval_size, args.seed, split=split)
-        import torch
-    except (ValueError, ImportError) as error:
-        parser.error(str(error))
+    import torch
+
     device = args.device
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -70,16 +60,65 @@ def main():
         parser.error("当前 PyTorch 环境无法使用 CUDA")
     torch.manual_seed(args.seed)
 
+    if args.mode == "train":
+        model, tokenizer = load_model(args.model, device)
+        return train(model, tokenizer, cases, args)
+
+    baseline = None
+    if args.baseline is not None:
+        baseline = evaluate_model(args.baseline, device, cases, args)
+    result = evaluate_model(args.model, device, cases, args)
+    report = {"model": result}
+    if baseline is not None:
+        delta = 100 * (result["summary"]["accuracy"] - baseline["summary"]["accuracy"])
+        print(f"准确率差值 {delta:+.2f} 个百分点")
+        report.update(baseline=baseline, accuracy_delta_pp=delta)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("test", "demo", "train", "eval"), nargs="?", default="test")
+    parser.add_argument("--model", type=Path, help="本地 Hugging Face 模型目录")
+    parser.add_argument("--baseline", type=Path, help="eval 时使用同一批题评估基线模型")
+    parser.add_argument("--output", type=Path, default=Path("checkpoints/math-agent"))
+    parser.add_argument("--report", type=Path, help="保存训练或评估 JSON 报告，须使用新文件名")
+    parser.add_argument("--trace", action="store_true", help="评估或演示时记录完整轨迹")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--task", choices=("mixed", *FAMILIES), default="mixed")
+    parser.add_argument("--steps", type=int, default=10, help="训练题目数")
+    parser.add_argument("--group-size", type=int, default=4, help="每题的完整轨迹数")
+    parser.add_argument("--eval-size", type=int, default=10)
+    parser.add_argument("--max-turns", type=int, default=5)
+    parser.add_argument("--max-new-tokens", type=int, default=64)
+    parser.add_argument("--lr", type=float, default=1e-5)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--algorithm", choices=("reinforce", "grpo"), default="reinforce")
+    parser.add_argument("--epochs", type=int, default=2, help="GRPO 每组的优化轮数")
+    parser.add_argument("--clip-eps", type=float, default=0.2)
+    parser.add_argument("--kl-beta", type=float, default=0.02)
+    args = parser.parse_args()
+    if args.mode == "test":
+        self_test()
+        return
+    if min(args.max_turns, args.max_new_tokens) < 1 or args.seed < 0:
+        parser.error("轮数和生成长度必须为正，seed 必须为非负整数")
+    if args.report is not None and (args.report.exists() or not args.report.parent.is_dir()):
+        parser.error("--report 须指向现有目录下的新文件")
+
+    training = args.mode == "train"
     try:
-        if args.mode == "train":
-            model, tokenizer = load_model(args.model, device)
-            train(model, tokenizer, cases, args)
+        cases = make_cases(
+            args.steps if training else args.eval_size, args.seed,
+            split="train" if training else "eval", task=args.task,
+        )
+        if args.mode == "demo":
+            report = evaluate(mock_model, cases, max_turns=args.max_turns, include_traces=args.trace)
         else:
-            baseline = None
-            if args.baseline is not None:
-                baseline = evaluate_model(args.baseline, device, cases, args.max_new_tokens)
-            result = evaluate_model(args.model, device, cases, args.max_new_tokens)
-            if baseline is not None:
-                print(f"准确率差值 {(result - baseline) * 100:+.2f} 个百分点")
-    except ImportError as error:
-        parser.error(f"模型模式需要 torch 和 transformers：{error}")
+            report = run_model_mode(args, parser, cases)
+        save_report(args.report, {
+            "mode": args.mode, "task": args.task, "seed": args.seed,
+            "max_turns": args.max_turns, "max_new_tokens": args.max_new_tokens, **report,
+        })
+    except (ValueError, ImportError, OSError) as error:
+        parser.error(str(error))

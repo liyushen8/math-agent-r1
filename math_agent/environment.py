@@ -1,65 +1,73 @@
-"""Calculator tools and the state of one math episode."""
+"""Safe integer calculator and one free-form math episode."""
+
+import math
+import operator
+
+OPERATIONS = {
+    "add": operator.add,
+    "sub": operator.sub,
+    "mul": operator.mul,
+    "div": operator.floordiv,
+    "gcd": math.gcd,
+}
+LIMIT = 10**12
 
 
 def calculate(args):
+    if not isinstance(args, dict) or set(args) != {"a", "b", "op"}:
+        raise ValueError("args 须包含 a、b、op")
     a, b, op = args["a"], args["b"], args["op"]
-    if type(a) is not int or type(b) is not int:
-        raise ValueError("计算器只接受整数参数")
-    if op == "add":
-        return a + b
-    if op == "mul":
-        return a * b
-    raise ValueError(f"不支持的运算：{op}")
+    if type(a) is not int or type(b) is not int or max(abs(a), abs(b)) > LIMIT:
+        raise ValueError("a 和 b 须为范围内的整数")
+    if not isinstance(op, str) or op not in OPERATIONS:
+        raise ValueError("不支持的运算")
+    if op == "div" and (b == 0 or a % b):
+        raise ValueError("div 只支持可以整除的运算")
+    result = OPERATIONS[op](a, b)
+    if abs(result) > LIMIT:
+        raise ValueError("结果超出范围")
+    return result
 
 
 def run_tool(request):
-    if request.get("tool") != "calculator":
-        raise ValueError("未知工具或无效 JSON")
+    if set(request) != {"tool", "args"} or request["tool"] != "calculator":
+        raise ValueError("请提供 calculator 和 args")
     args = request["args"]
     return {"tool": "calculator", "result": calculate(args), "op": args["op"]}
 
 
 def mock_model(problem, messages):
-    results = [reply for reply in messages if "result" in reply]
-    if not results:
-        return {
-            "tool": "calculator",
-            "args": {"op": "add", "a": problem["a"], "b": problem["b"]},
-        }
-    if len(results) == 1:
-        return {
-            "tool": "calculator",
-            "args": {"op": "mul", "a": results[-1]["result"], "b": problem["multiplier"]},
-        }
-    return {"answer": results[-1]["result"]}
+    """Execute the generated oracle plan for tests and demo mode."""
+    plan = problem.get("plan")
+    if plan is None:
+        a, b, multiplier = (problem[k] for k in ("a", "b", "multiplier"))
+        plan = (("add", a, b), ("mul", a + b, multiplier))
+    results = [reply["result"] for reply in messages if "result" in reply]
+    if len(results) == len(plan):
+        return {"answer": results[-1]}
+    op, a, b = plan[len(results)]
+    return {"tool": "calculator", "args": {"op": op, "a": a, "b": b}}
 
 
 class MathEnv:
     def __init__(self, expected):
         self.expected = expected
         self.messages = []
-        self.tool_steps = 0
 
     def step(self, action):
-        if not isinstance(action, dict):
-            action = {}
-        if set(action) == {"answer"} and self.tool_steps == 2:
+        if isinstance(action, dict) and set(action) == {"answer"}:
             answer = action["answer"]
-            reward = int(type(answer) is int and answer == self.expected)
-            return self.messages.copy(), reward, True, {"answer": answer}
+            if type(answer) is int and abs(answer) <= LIMIT:
+                correct = int(answer == self.expected)
+                return self.messages.copy(), correct, True, {"answer": answer, "event": "answer"}
 
         try:
-            if self.tool_steps == 2:
-                raise ValueError('请提交 {"answer": 整数}')
-            expected_op = ("add", "mul")[self.tool_steps]
-            if set(action) != {"tool", "args"}:
-                raise ValueError(f"请先用 calculator 执行 {expected_op}")
+            if not isinstance(action, dict):
+                raise ValueError("输出须为一个 JSON 对象")
             reply = run_tool(action)
-            if reply["op"] != expected_op:
-                raise ValueError(f"当前应执行 {expected_op}")
-            self.tool_steps += 1
-        except (ValueError, KeyError, TypeError) as error:
+        except ValueError as error:
             reply = {"error": str(error)}
 
         self.messages.append(reply)
-        return self.messages.copy(), 0, False, {"reply": reply}
+        event = "tool" if "result" in reply else "invalid"
+        return self.messages.copy(), 0, False, {"reply": reply, "event": event}
